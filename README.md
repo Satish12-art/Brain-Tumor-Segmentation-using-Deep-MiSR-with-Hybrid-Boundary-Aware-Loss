@@ -1,4 +1,4 @@
-# Deep-MiSR v4: Brain Tumor Segmentation using Hybrid Boundary-Aware Loss
+# Brain Tumor Segmentation using Deep-MiSR with Hybrid Boundary-Aware Loss
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.0%2B-ee4c2c)

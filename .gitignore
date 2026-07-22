@@ -1,0 +1,8 @@
+brain.zip
+brain/
+__pycache__/
+.DS_Store
+runs/
+checkpoints/
+*.pth
+*.pt

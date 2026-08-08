@@ -5,8 +5,6 @@
 
 This document details the architecture of the **v3 Baseline** model and the subsequent **v4 Upgrades**. While v3 performed exceptionally well on tumors with distinct, compact morphologies (e.g., Meningioma, Pituitary), it struggled with Gliomas due to their diffuse, highly irregular boundaries. The **v4** iteration was specifically engineered to overcome this limitation, successfully increasing the overall Mean Dice score to **0.9378** (a +6.5% improvement), with Glioma segmentation seeing a massive +9.7% jump.
 
----
-
 ## 2. Baseline Architecture: Deep-MiSR v3
 
 The v3 baseline is a highly complex encoder-decoder architecture that utilizes multiple advanced modules to extract and refine medical image features.

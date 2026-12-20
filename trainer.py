@@ -12,6 +12,7 @@ Implements SOTA training mechanics:
 6. Debug Monitors for NaN, gradient health, and collapse detection
 """
 
+import copy
 import csv
 import logging
 import os
@@ -25,6 +26,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import OneCycleLR
+from torch.utils.data import DataLoader
 
 # Check if AMP is available
 AMP_AVAILABLE = False
@@ -44,8 +46,8 @@ try:
 except ImportError:
     TQDM_AVAILABLE = False
 
-from .config import TrainingConfig
-from .losses import DeepSupervisionLoss, ProposedHybridLoss
+from config import TrainingConfig
+from losses import DeepSupervisionLoss, ProposedHybridLoss
 
 log = logging.getLogger(__name__)
 
@@ -162,10 +164,15 @@ class EMAModel:
                 self.shadow[name] = self.decay * self.shadow[name].to(param.device) + (1.0 - self.decay) * param.data
 
     def apply_to(self, target_model: nn.Module) -> None:
-        """Copies EMA parameters into target model for validation."""
+        """Copies EMA parameters and the live model's BatchNorm buffers into target_model."""
         for name, param in target_model.named_parameters():
             if name in self.shadow:
                 param.data.copy_(self.shadow[name])
+        # Buffers (BatchNorm running stats) are not averaged, so take them from the live model
+        src_buffers = dict(self.model.named_buffers())
+        for name, buf in target_model.named_buffers():
+            if name in src_buffers:
+                buf.data.copy_(src_buffers[name])
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -194,6 +201,12 @@ class Trainer:
             ft_beta=cfg.ft_beta,
             ft_gamma=cfg.ft_gamma
         )
+        if cfg.variant == "v4":
+            from model_v4 import WeightedBoundaryHybridLoss
+            base_hybrid_loss = WeightedBoundaryHybridLoss(
+                self.device, ce_weights=(0.1, 1.2, 2.0, 1.0), tversky_weights=(1., 1.6, 1.1),
+                alpha=cfg.ft_alpha, beta=cfg.ft_beta, w_ce=cfg.w_ce,
+                w_tversky=cfg.w_tversky, w_dice=cfg.w_dice, w_boundary=cfg.w_boundary)
         self.loss_fn = DeepSupervisionLoss(base_hybrid_loss, cfg.deep_sup_weights).to(self.device)
         
         # Discriminative Optimizer Setup
@@ -223,16 +236,27 @@ class Trainer:
             writer = csv.writer(f)
             writer.writerow(["epoch", "train_loss", "val_loss", "val_dice", "val_iou", "val_precision", "val_recall"])
 
+    def _checkpoint_state(self) -> Dict[str, torch.Tensor]:
+        """State dict to checkpoint. Validation scores come from EMA weights, so save those too."""
+        if self.ema is None:
+            return self.model.state_dict()
+        tmp = copy.deepcopy(self.model)
+        self.ema.apply_to(tmp)
+        return tmp.state_dict()
+
     def _extract_target_boundary(self, targets: torch.Tensor) -> torch.Tensor:
-        """Helper to extract boundary from targets on GPU."""
-        # targets: (B, H, W) -> (B, 1, H, W)
+        """Boundary of the union of all tumour classes -> (B, 1, H, W), matching the single edge map."""
         targets_oh = F.one_hot(targets, self.cfg.num_classes).permute(0, 3, 1, 2).float()
-        if self.cfg.num_classes == 2:
-            targets_oh = targets_oh[:, 1:2]
-        
-        dilated = F.max_pool2d(targets_oh, kernel_size=3, stride=1, padding=1)
-        eroded = -F.max_pool2d(-targets_oh, kernel_size=3, stride=1, padding=1)
+        fg = targets_oh[:, 1:].sum(dim=1, keepdim=True).clamp(max=1.0)
+        dilated = F.max_pool2d(fg, kernel_size=3, stride=1, padding=1)
+        eroded = -F.max_pool2d(-fg, kernel_size=3, stride=1, padding=1)
         return dilated - eroded
+
+    def _edge_loss(self, pred_edges: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        """BCE on edge maps. Runs in float32 with autocast off, since BCE is unsafe under fp16 autocast."""
+        tgt_edge = self._extract_target_boundary(targets)
+        with torch.autocast(device_type=self.device.type, enabled=False):
+            return F.binary_cross_entropy(pred_edges.float().clamp(1e-6, 1 - 1e-6), tgt_edge.float())
 
     def train_epoch(self, dataloader: DataLoader, scheduler: OneCycleLR) -> float:
         self.model.train()
@@ -256,10 +280,7 @@ class Trainer:
                     
                     # Compute auxiliary boundary/edge prediction BCE loss
                     if pred_edges is not None:
-                        tgt_edge = self._extract_target_boundary(targets)
-                        # Binary cross entropy between predicted edge and true edge
-                        edge_loss = F.binary_cross_entropy(pred_edges, tgt_edge)
-                        main_loss = main_loss + self.cfg.w_boundary * edge_loss
+                        main_loss = main_loss + self.cfg.w_boundary * self._edge_loss(pred_edges, targets)
                         
                 self.scaler.scale(main_loss).backward()
                 
@@ -274,9 +295,7 @@ class Trainer:
                 main_loss, loss_dict = self.loss_fn(ds_outputs, targets)
                 
                 if pred_edges is not None:
-                    tgt_edge = self._extract_target_boundary(targets)
-                    edge_loss = F.binary_cross_entropy(pred_edges, tgt_edge)
-                    main_loss = main_loss + self.cfg.w_boundary * edge_loss
+                    main_loss = main_loss + self.cfg.w_boundary * self._edge_loss(pred_edges, targets)
                     
                 main_loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.cfg.gradient_clip)
@@ -296,17 +315,16 @@ class Trainer:
         return total_loss / len(dataloader)
 
     def validate(self, dataloader: DataLoader) -> Tuple[float, Dict[str, float]]:
-        # Temporarily copy EMA weights to validation model
-        val_model = self.model
+        # Validate on a copy carrying EMA weights, so the live training weights are never overwritten
+        val_model = copy.deepcopy(self.model)
         if self.ema is not None:
-            # Create a copy or apply to self.model directly
             self.ema.apply_to(val_model)
             
         val_model.eval()
         total_loss = 0.0
         
-        accum_metrics = {"dice": 0.0, "iou": 0.0, "recall": 0.0, "precision": 0.0}
-        
+        confusion = torch.zeros((self.cfg.num_classes, self.cfg.num_classes),
+                                device=self.device, dtype=torch.long)
         with torch.no_grad():
             loop = tqdm(dataloader, desc="Validation") if TQDM_AVAILABLE else dataloader
             for images, targets in loop:
@@ -319,16 +337,23 @@ class Trainer:
                 main_loss, _ = self.loss_fn([logits_lvl0], targets)
                 total_loss += main_loss.item()
                 
-                # Compute metrics
-                metrics = calculate_metrics(logits_lvl0, targets)
-                for k in accum_metrics.keys():
-                    accum_metrics[k] += metrics[k]
-                    
-        num_batches = len(dataloader)
-        avg_loss = total_loss / num_batches
-        avg_metrics = {k: v / num_batches for k, v in accum_metrics.items()}
-        
-        return avg_loss, avg_metrics
+                n = self.cfg.num_classes
+                indices = targets.long() * n + logits_lvl0.argmax(1)
+                confusion += torch.bincount(indices.flatten(), minlength=n*n).reshape(n, n)
+
+        # Aggregate before scoring so absent classes cannot inflate a batch score.
+        tp = confusion.diag()[1:].double()
+        actual, predicted = confusion.sum(1)[1:], confusion.sum(0)[1:]
+        active = (actual + predicted) > 0
+        if not active.any():
+            raise ValueError("Validation has no foreground")
+        def macro(numerator, denominator):
+            return (numerator[active] / denominator[active].clamp_min(1)).mean().item()
+        return total_loss / len(dataloader), {
+            "dice": macro(2 * tp, actual + predicted),
+            "iou": macro(tp, actual + predicted - tp),
+            "precision": macro(tp, predicted), "recall": macro(tp, actual),
+        }
 
     def fit(self, train_loader: DataLoader, val_loader: DataLoader) -> None:
         steps_per_epoch = len(train_loader)
@@ -385,7 +410,7 @@ class Trainer:
                 best_path = Path(self.cfg.checkpoint_dir) / "best_model.pth"
                 torch.save({
                     "epoch": epoch,
-                    "model_state_dict": self.model.state_dict(),
+                    "model_state_dict": self._checkpoint_state(),
                     "optimizer_state_dict": self.optimizer.state_dict(),
                     "best_dice": self.best_dice
                 }, best_path)

@@ -165,6 +165,20 @@ def preprocess_mri_slice(mri_slice: np.ndarray) -> np.ndarray:
     return final
 
 
+def prepare_input(img_hw: np.ndarray) -> np.ndarray:
+    """
+    Single source of truth for model input preparation, used by training (run_cv.py) and
+    inference (streamlit_app.py). img_hw: (H, W) or (H, W, C) float array of raw intensities.
+    Returns (H, W, C) float32 after min-max scaling and the full preprocessing pipeline.
+    """
+    img = np.asarray(img_hw, dtype=np.float32)
+    if img.ndim == 2:
+        img = img[..., None]
+    lo, hi = img.min(), img.max()
+    img = (img - lo) / (hi - lo + 1e-7)
+    return preprocess_mri_slice(img).astype(np.float32)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 2. SOTA Data Augmentation Setup
 # ─────────────────────────────────────────────────────────────────────────────

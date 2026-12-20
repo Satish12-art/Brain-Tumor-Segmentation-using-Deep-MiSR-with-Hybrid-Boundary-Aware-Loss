@@ -3,7 +3,7 @@
 ## 1. Introduction
 **Deep-MiSR** (Deep Medical Image Segmentation and Refinement) is a specialized neural network pipeline engineered for brain tumor segmentation in MRI scans (specifically the Figshare dataset: Meningioma, Glioma, Pituitary). 
 
-This document details the architecture of the **v3 Baseline** model and the subsequent **v4 Upgrades**. While v3 performed exceptionally well on tumors with distinct, compact morphologies (e.g., Meningioma, Pituitary), it struggled with Gliomas due to their diffuse, highly irregular boundaries. The **v4** iteration was specifically engineered to overcome this limitation, successfully increasing the overall Mean Dice score to **0.9378** (a +6.5% improvement), with Glioma segmentation seeing a massive +9.7% jump.
+The original notebooks describe two model designs. Historical performance claims lack matched test predictions. See README.md for the controlled comparison, which uses shared training and evaluation settings.
 
 ## 2. Baseline Architecture: Deep-MiSR v3
 
@@ -62,7 +62,7 @@ v3 treated all classes and pixels equally. The v4 loss function is a custom hybr
 ---
 
 ## 4. Robust Inference and Morphological Refinement
-To achieve the final **0.9378** Mean Dice score, standard inference is augmented with two post-processing stages:
+The notebook describes these optional inference steps. The controlled comparison evaluates raw argmax masks.
 1. **Test-Time Augmentation (TTA):** Each validation image is passed through the model 6 times (original, horizontal flip, vertical flip, and 3 rotations). The resulting softmax probability maps are averaged, drastically reducing prediction variance and edge artifacts.
 2. **Morphological Post-Processing:** 
    * **Binary Closing:** A 3x3 morphological closing operation fills microscopic holes inside the predicted tumor mask.

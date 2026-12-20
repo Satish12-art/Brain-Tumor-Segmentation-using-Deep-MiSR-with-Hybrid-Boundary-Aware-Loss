@@ -254,20 +254,24 @@ class DeepMiSR_v3(nn.Module):
         backbone_name: str = "tf_efficientnetv2_s.in21k_ft_in1k",
         pretrained: bool = True,
         embed_dim: int = 256,
-        use_deep_supervision: bool = True
+        use_deep_supervision: bool = True,
+        in_chans: int = 4,
+        use_attention: bool = True,
     ) -> None:
         super().__init__()
         self.num_classes = num_classes
         self.embed_dim = embed_dim
         self.use_deep_supervision = use_deep_supervision
+        self.use_attention = use_attention
 
         # A. Encoder
         self.encoder = timm.create_model(
             backbone_name, pretrained=pretrained,
-            features_only=True, out_indices=(0, 1, 2, 3, 4), in_chans=4
+            features_only=True, out_indices=(0, 1, 2, 3, 4), in_chans=in_chans
         )
+        # Channel counts do not depend on spatial size, so a small dummy input is enough.
         with torch.no_grad():
-            self.encoder_channels = [f.shape[1] for f in self.encoder(torch.zeros(1, 4, 512, 512))]
+            self.encoder_channels = [f.shape[1] for f in self.encoder(torch.zeros(1, in_chans, 64, 64))]
 
         # B. Hybrid Attention Stack
         self.attn_stack = nn.ModuleList([HybridAttentionBlock(ch) for ch in self.encoder_channels])
@@ -320,7 +324,10 @@ class DeepMiSR_v3(nn.Module):
         enc_feats = self.encoder(x)
         
         # 2. Hybrid Attention
-        attn_feats = [self.attn_stack[i](f) for i, f in enumerate(enc_feats)]
+        if self.use_attention:
+            attn_feats = [self.attn_stack[i](f) for i, f in enumerate(enc_feats)]
+        else:  # ablation: bypass the hybrid attention stack
+            attn_feats = enc_feats
         
         # 3. CLFI & CAM
         clfi_feats = self.clfi(attn_feats)
@@ -362,10 +369,18 @@ class DeepMiSR_v3(nn.Module):
         return logits_lvl0, pred_edges_up, ds_outputs
 
 def build_model(cfg) -> DeepMiSR_v3:
-    return DeepMiSR_v3(
+    architecture = DeepMiSR_v3
+    if cfg.variant == "v4":
+        from model_v4 import DeepMiSR_v4
+        architecture = DeepMiSR_v4
+    elif cfg.variant != "v3":
+        raise ValueError(cfg.variant)
+    return architecture(
         num_classes=cfg.num_classes,
         backbone_name=cfg.backbone_name,
         pretrained=cfg.pretrained,
         embed_dim=cfg.embed_dim,
-        use_deep_supervision=cfg.use_deep_supervision
+        use_deep_supervision=cfg.use_deep_supervision,
+        in_chans=cfg.in_channels,
+        use_attention=cfg.use_attention,
     )

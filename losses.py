@@ -202,8 +202,8 @@ class LovaszSoftmaxLoss(nn.Module):
             probs = torch.sigmoid(logits)
             
             # Flatten
-            probs_flat = probs.view(-1)
-            targets_flat = targets.view(-1)
+            probs_flat = probs.reshape(-1)
+            targets_flat = targets.reshape(-1)
             
             # Lovasz loss calculation
             errors = torch.abs(targets_flat.float() - probs_flat)
@@ -221,8 +221,8 @@ class LovaszSoftmaxLoss(nn.Module):
                 prob_c = probs[:, c]
                 
                 # Flatten
-                prob_c_flat = prob_c.view(-1)
-                target_c_flat = target_c.view(-1)
+                prob_c_flat = prob_c.reshape(-1)
+                target_c_flat = target_c.reshape(-1)
                 
                 errors = torch.abs(target_c_flat - prob_c_flat)
                 errors_sorted, perm = torch.sort(errors, descending=True)
@@ -318,9 +318,14 @@ class DeepSupervisionLoss(nn.Module):
                  e.g. outputs[0] is (B, C, 512, 512), outputs[1] is (B, C, 256, 256), etc.
         targets: Target mask (B, H, W)
         """
+        if len(outputs) > len(self.weights):
+            raise ValueError(
+                f"deep supervision got {len(outputs)} outputs but only {len(self.weights)} weights; "
+                "config.deep_sup_weights must have one entry per model output"
+            )
         total_loss = 0.0
         loss_dict_accum = {}
-        
+
         # Loop over outputs and scale targets accordingly
         for idx, logits in enumerate(outputs):
             h, w = logits.shape[-2:]

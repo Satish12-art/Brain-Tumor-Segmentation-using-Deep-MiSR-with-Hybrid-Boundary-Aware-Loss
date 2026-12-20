@@ -2,7 +2,11 @@ streamlit
 torch
 torchvision
 timm
+albumentations
 opencv-python-headless
 numpy
+scipy
+h5py
+tqdm
 matplotlib
 Pillow

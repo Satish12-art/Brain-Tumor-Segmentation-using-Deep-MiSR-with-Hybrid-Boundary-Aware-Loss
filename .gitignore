@@ -6,3 +6,13 @@ runs/
 checkpoints/
 *.pth
 *.pt
+
+# Only aggregate reports, configurations and training curves are public.
+/results/**
+!/results/**/
+!/results/**/config.json
+!/results/**/test_summary.json
+!/results/**/cv_summary.json
+!/results/**/compare_vs_*.json
+!/results/**/runs/training_log.csv
+/results/smoke*/

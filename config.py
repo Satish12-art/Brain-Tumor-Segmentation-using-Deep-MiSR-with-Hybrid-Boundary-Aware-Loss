@@ -21,6 +21,8 @@ from typing import Tuple, List
 
 @dataclass
 class TrainingConfig:
+    variant: str = "v3"
+    w_ce: float = 0.0
     # -- Data & Modalities --
     data_root: str               = "data"
     image_size: Tuple[int, int]  = (512, 512)   # Native SOTA resolution
@@ -35,7 +37,10 @@ class TrainingConfig:
     pretrained: bool             = True
     embed_dim: int               = 256           # Unified projection channel dimension
     use_deep_supervision: bool   = True
-    deep_sup_weights: List[float] = field(default_factory=lambda: [0.4, 0.3, 0.2, 0.1])
+    use_attention: bool          = True          # Ablation switch for the Hybrid Attention Stack
+    # One weight per model output: [final, D4, D3, D2, D1]. The model returns 5 outputs.
+    # The trailing 0.0 keeps the previous effective training (the 5th output was previously dropped).
+    deep_sup_weights: List[float] = field(default_factory=lambda: [0.4, 0.3, 0.2, 0.1, 0.0])
     freeze_epochs: int           = 5             # Warm-up with frozen backbone to avoid gradient shattering
 
     # -- SOTA Training Controls --

@@ -1,63 +1,38 @@
-# Brain Tumor Segmentation using Deep-MiSR with Hybrid Boundary-Aware Loss
+# DeepMiSR brain tumour segmentation
 
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
-![PyTorch](https://img.shields.io/badge/PyTorch-2.0%2B-ee4c2c)
-![License](https://img.shields.io/badge/License-MIT-green)
+This repository compares two segmentation models on the [Cheng Figshare dataset](https://doi.org/10.6084/m9.figshare.1512427.v5). Inputs are single-channel contrast-enhanced T1 MRI slices. Outputs are background, meningioma, glioma and pituitary tumour masks.
 
-Deep-MiSR (Deep Medical Image Segmentation and Refinement) is a specialized, state-of-the-art neural network pipeline engineered for brain tumor segmentation in MRI scans. This repository contains the code and methodology for the **v4 iteration**, which specifically addresses the difficult task of segmenting tumors with diffuse, irregular boundaries (like Gliomas).
+**Evidence status.** The historical 0.9378 macro Dice and 0.0974 glioma improvement lack matched held-out predictions. Both remain unverified. CPU smoke tests check execution only. The original notebooks and [methodology](DeepMiSR_v4_Methodology.md) describe earlier experiments.
 
-By leveraging a custom **Hybrid Boundary-Aware Loss** and a **Multi-Scale Gated Attention Decoder**, Deep-MiSR v4 achieves a Mean Dice Score of **0.9378** on the Figshare Brain Tumor dataset, with a massive +9.7% performance leap specifically on Glioma segmentation compared to our previous v3 baseline.
+## Controlled comparison
 
-## 🚀 Key Results
-| Class | Baseline (v3) Dice | Deep-MiSR (v4) Dice | Improvement |
-|---|---|---|---|
-| Meningioma | 0.9358 | **0.9714** | +3.56% |
-| Glioma | 0.7899 | **0.8873** | **+9.74%** |
-| Pituitary | 0.8932 | **0.9547** | +6.15% |
-| **Mean (Macro)** | **0.8730** | **0.9378** | **+6.48%** |
+The v3 reference uses the repository's DeepMiSR_v3 and five-term hybrid loss. The v4 arm uses the v4 notebook architecture, 192-channel decoder and weighted CE, Tversky, Dice and Sobel objective. Both use the same trainer, auxiliary edge supervision, preprocessing, resolution, seeds and raw argmax evaluation. This design tests the combined changes. It cannot isolate a single loss term or reproduce the notebooks' historical schedules.
 
-## 🧠 Architectural Innovations
+Place cvind.mat in brain/ and files 1.mat through 3064.mat in brain/dataset_files/. In a Colab GPU runtime with the project as the current directory, run the following as shell commands. Use persistent storage for results. The commands use a small batch for GPU memory.
 
-### 1. Robust Feature Extraction (Encoder)
-* **Backbone:** EfficientNetV2-S (pretrained on ImageNet-21k, fine-tuned on 1k).
-* **Hierarchical Features:** Extracts spatial features at five distinct contextual scales, capturing fine granular textures and global anatomical structures.
+```bash
+python -m pip install -r requirements.txt
+python run_cv.py --variant v3 --out results/v3 --epochs 100 --image_size 384 --batch_size 2
+python run_cv.py --variant v4 --out results/v4 --epochs 100 --image_size 384 --batch_size 2
+python compare_runs.py results/v4 results/v3
+streamlit run streamlit_app.py
+```
 
-### 2. High-Resolution Multi-Scale Gated Decoder
-Replaced standard bilinear upsampling with a heavily upgraded decoder tailored for sharp spatial boundaries:
-* **Learnable Spatial Upsampling:** `ConvTranspose2d` layers to explicitly learn optimal spatial upsampling weights.
-* **Parallel Multi-Scale Features:** 1x1, 3x3, and 5x5 convolutions analyze tissue textures across varying receptive fields simultaneously.
-* **Channel Context Gating:** An attention gate actively suppresses irrelevant feature channels and amplifies channels correlated with diffuse tumor presence.
-* **Memory-Optimized Refinement:** A single-convolution refinement block that reduces peak GPU memory by ~15%, allowing the model to fit on standard 15GB T4 GPUs.
+Each outer fold is tested once. The next fold cyclically selects checkpoints by foreground macro Dice from validation pixel counts. The remaining three folds train the model. The driver verifies separation of 233 patients. Use --folds 1 through --folds 5 in separate sessions if needed. In that case cv_summary.json covers only the last invocation. The paired report reads all five fold directories. Preserve local per-slice files for comparison. Git includes fold configs, training CSVs and aggregate summaries and excludes checkpoints, case-level outputs and smoke runs.
 
-### 3. Hybrid Boundary-Aware Loss Formulation
-A custom loss function designed to penalize Glioma mistakes heavily and trace tumor boundaries accurately:
-* **Class-Weighted Cross-Entropy:** Heavily penalizes ignoring difficult classes (Glioma weight: 2.0).
-* **Focal Tversky Loss:** Penalizes False Negatives (missing a tumor) aggressively ($\alpha = 0.7$, $\beta = 0.3$).
-* **Soft Dice Loss:** Directly optimizes the regional overlap metric.
-* **Boundary-Aware Sobel Loss (Weight: 0.05):** Applies Sobel edge-detection spatial filters to both predicted and ground truth masks to explicitly teach the model boundary tracing.
+The viewer uses the selected fold's config and best weights. For matching intensities and orientation, use original MAT images. Research use only.
 
-## ⚙️ Advanced Training Methodology
-* **Progressive Spatial Resolution Training:** Phase A at `256x256` to rapidly establish global context, followed by Phase B at `384x384` to refine precise boundary details.
-* **Temporal Weight Stabilization (EMA):** Exponential Moving Average (EMA) shadow model with a decay rate of 0.995 to smooth out gradient noise.
-* **Domain-Specific Data Augmentation (Albumentations):** CLAHE for MRI contrast normalization, ElasticTransform/GridDistortion for anatomical variance, and CoarseDropout for artifact simulation.
+## Interpreting results
 
-## 🔮 Robust Inference and Morphological Refinement
-To achieve the final **0.9378** Mean Dice score, standard inference is augmented with two post-processing stages:
-1. **Test-Time Augmentation (TTA):** Averaging softmax probability maps across 6 geometric views (rotations/flips) to drastically reduce prediction variance.
-2. **Morphological Post-Processing:** A 3x3 binary closing operation to fill microscopic holes, combined with component filtering to erase isolated false-positive clusters (fewer than 50 pixels).
+The driver reports descriptive slice Dice and fold variation. Slice bootstrap intervals ignore within-patient dependence. Use compare_vs_v3.json for patient-level inference. It pools pixel counts over each patient's slices, then weights patients equally. Any-tumour Dice merges all foreground labels. Class-specific results use patients with that reference class. Inspect the slice reports for false positives outside these groups.
 
-## 🛠️ Usage
-This repository contains a unified notebook generator (`build_deepmisr_v4.py`) that outputs a complete, ready-to-run Jupyter Notebook optimized for Google Colab or Kaggle.
+The paired report gives v4 minus v3 mean Dice, percentile intervals from 5,000 patient resamples and two-sided Wilcoxon signed-rank tests with Bonferroni correction across four endpoints. These intervals condition on the fitted models. Training sets overlap across folds and training variability is unmeasured. Signed-rank tests concern symmetric paired differences and do not directly test mean improvement.
 
-1. Install dependencies:
-   ```bash
-   pip install torch torchvision timm albumentations numpy scipy
-   ```
-2. Build the training notebook:
-   ```bash
-   python build_deepmisr_v4.py
-   ```
-3. Upload the generated `DeepMiSR_v4_Full_Pipeline.ipynb` to your GPU environment and run all cells.
+## Published Figshare results
 
-## 📄 Documentation
-For an in-depth breakdown of the architecture, loss formulation, and mathematical rationale, please refer to the [DeepMiSR v4 Methodology Report](DeepMiSR_v4_Methodology.md).
+| Study | Reported Dice | Evaluation |
+| --- | --- | --- |
+| [ISMRM 2022, abstract 2228](https://cds.ismrm.org/protected/22MProceedings/PDFfiles/2228.html) | 0.8048 for 2D U-Net and 0.881 for YOLOv5-guided patches | Held-out 46 patients, 592 images |
+| [Two-headed UNetEfficientNets](https://link.springer.com/article/10.1007/s00432-024-05718-1) | 0.8947 for B0 | Average across the three tumour types |
+
+Differences in splits, aggregation and postprocessing limit direct ranking. Neither paper supplies paired predictions for this experiment.
